@@ -1,0 +1,17 @@
+# Python and uv
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.pytest_cache/
+.cache/
+*.jar
+
+# Local credentials and artifacts
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+output/

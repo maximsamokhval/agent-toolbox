@@ -1,0 +1,5 @@
+# Do not normalize or diff binary document fixtures as text.
+*.pdf binary
+*.py text eol=lf
+*.md text eol=lf
+*.bsl text eol=lf
