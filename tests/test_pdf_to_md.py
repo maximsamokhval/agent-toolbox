@@ -34,6 +34,20 @@ class TestPDFCLI(unittest.TestCase):
             self.assertEqual(len(result.stderr.splitlines()), 1)
         return result
 
+    def test_help_ukrainian(self) -> None:
+        result = subprocess.run(
+            ["uv", "run", "--quiet", str(SCRIPT), "--help"],
+            cwd=ROOT,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Приклади використання для AI-агентів", result.stdout)
+        self.assertIn("pdf_to_md.py report.pdf", result.stdout)
+
     def test_text_pdf_and_overwrite_policy(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -54,7 +68,9 @@ class TestPDFCLI(unittest.TestCase):
             result = self.invoke(pdf, expected=2)
             self.assertIn("EXISTS", result.stderr)
             self.assertEqual(md.read_bytes(), data)
-            self.invoke(pdf, "--force", expected=0)
+            result = self.invoke(pdf, "--force", expected=0)
+            self.assertIn("символів:", result.stdout)
+            self.assertIn("байтів:", result.stdout)
             self.assertEqual(md.read_bytes(), data)
 
     def test_scan_returns_no_text(self) -> None:
@@ -62,6 +78,7 @@ class TestPDFCLI(unittest.TestCase):
             output = Path(directory) / "scan.md"
             result = self.invoke(FIXTURES / "scan.pdf", "-o", output, expected=1)
             self.assertIn("NO_TEXT", result.stderr)
+            self.assertIn("текст не видобуто", result.stderr)
             self.assertFalse(output.exists())
 
     def test_broken_pdf_does_not_fall_back_to_plaintext(self) -> None:

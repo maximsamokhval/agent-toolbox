@@ -54,6 +54,7 @@ class TestBSLCLI(unittest.TestCase):
     def test_help(self) -> None:
         result = self.invoke("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Приклади використання для AI-агентів", result.stdout)
         self.assertIn("check_bsl.py check src", result.stdout)
         self.assertIn("check_bsl.py format src/Module.bsl", result.stdout)
 
@@ -78,7 +79,7 @@ class TestBSLCLI(unittest.TestCase):
                 "check", root, "--level", "Hint", "--max-findings", "3", expected=1
             )
             self.assertIn("показано: 3", output)
-            self.assertIn("скрыто:", output)
+            self.assertIn("приховано:", output)
             self.assertEqual(len(output.splitlines()), 4)
             self.assertEqual(source.read_bytes(), before)
 
@@ -91,12 +92,12 @@ class TestBSLCLI(unittest.TestCase):
             shutil.copy(FIXTURES / "format.bsl", other)
             before = source.read_bytes()
             result = self.run_tool("format", source, expected=0)
-            self.assertIn("изменено: 1/1", result)
+            self.assertIn("змінено: 1/1", result)
             self.assertNotEqual(source.read_bytes(), before)
             self.assertIn('Сообщить("Привет");', source.read_text(encoding="utf-8"))
             self.assertEqual(other.read_bytes(), before)
             formatted = source.read_bytes()
-            self.assertIn("изменено: 0/1", self.run_tool("format", source, expected=0))
+            self.assertIn("змінено: 0/1", self.run_tool("format", source, expected=0))
             self.assertEqual(source.read_bytes(), formatted)
 
     def test_format_rejects_non_bsl(self) -> None:

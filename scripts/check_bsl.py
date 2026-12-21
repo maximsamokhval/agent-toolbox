@@ -83,7 +83,7 @@ class EngineDiagnostic(BaseModel):
             return LEVELS[value]
         if type(value) is int and value in (1, 2, 3, 4):
             return Severity(value)
-        raise ValueError("неизвестный уровень диагностики")
+        raise ValueError("невідомий рівень діагностики")
 
 
 class AnalyzedFile(BaseModel):
@@ -123,7 +123,7 @@ class ConsoleReport(BaseModel):
 
     def render(self, limit: int) -> tuple[Literal[0, 1], list[str]]:
         if not self.findings:
-            return 0, [f"OK: {self.file_count} файл(ов), {self.threshold.name}+: 0"]
+            return 0, [f"OK: {self.file_count} файл(ів), {self.threshold.name}+: 0"]
         lines = [
             item.render(mixed=self.threshold != Severity.Error)
             for item in self.findings[:limit]
@@ -135,7 +135,7 @@ class ConsoleReport(BaseModel):
                 if (count := sum(item.severity == level for item in self.findings))
             )
             lines.append(
-                f"Итого: {len(self.findings)} · {counts} · показано: {len(lines)} · скрыто: {hidden}"
+                f"Усього: {len(self.findings)} · {counts} · показано: {len(lines)} · приховано: {hidden}"
             )
         return 1, lines
 
@@ -145,7 +145,7 @@ class ConsoleFormatReport(BaseModel):
     changed_count: ZeroBased
 
     def render(self) -> str:
-        return f"OK: format; изменено: {self.changed_count}/{self.file_count}"
+        return f"OK: format; змінено: {self.changed_count}/{self.file_count}"
 
 
 class ConsoleFailure(BaseModel):
@@ -175,8 +175,8 @@ def release_asset() -> tuple[str, str, str]:
             release = json.load(response)
     except HTTPError as e:
         raise ValueError(
-            f"GitHub не подтвердил последний релиз (HTTP {e.code}); "
-            "для уже скачанной версии: --no-install"
+            f"GitHub не підтвердив останній реліз (HTTP {e.code}); "
+            "для вже завантаженої версії: --no-install"
         ) from e
     tag = release["tag_name"]
     if (
@@ -184,10 +184,10 @@ def release_asset() -> tuple[str, str, str]:
         or release.get("prerelease")
         or not re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)+", tag)
     ):
-        raise ValueError("GitHub не вернул стабильный релиз BSL LS")
+        raise ValueError("GitHub не повернув стабільний реліз BSL LS")
     assets = [a for a in release["assets"] if a["name"].endswith("-exec.jar")]
     if len(assets) != 1:
-        raise ValueError("в последнем релизе не найден единственный *-exec.jar")
+        raise ValueError("в останньому релізі не знайдено єдиний *-exec.jar")
     asset = assets[0]
     name = asset["name"]
     url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
@@ -197,7 +197,7 @@ def release_asset() -> tuple[str, str, str]:
         or asset["browser_download_url"] != url
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", checksum)
     ):
-        raise ValueError("неожиданный URL или отсутствует SHA-256 релиза")
+        raise ValueError("неочікувана URL-адреса або відсутня SHA-256 релізу")
     return name, url, checksum.split(":", 1)[1]
 
 
@@ -212,10 +212,10 @@ def download(target: Path, url: str, sha256: str) -> None:
                 while chunk := response.read(1 << 20):
                     size += len(chunk)
                     if size > 256 << 20:
-                        raise ValueError("JAR превысил лимит загрузки 256 МиБ")
+                        raise ValueError("JAR перевищив ліміт завантаження 256 МіБ")
                     out.write(chunk)
         if digest(tmp) != sha256:
-            raise ValueError("SHA-256 скачанного JAR не совпал")
+            raise ValueError("SHA-256 завантаженого JAR не збігається")
         tmp.replace(target)
     finally:
         if tmp is not None:
@@ -245,14 +245,14 @@ def jar_for(
     marker = cache / "latest.json"
     if no_install:
         if explicit is not None or not marker.is_file():
-            raise ValueError("JAR не найден; сначала запусти без --no-install")
+            raise ValueError("JAR не знайдено; спочатку запусти без --no-install")
         state = json.loads(marker.read_text(encoding="utf-8"))
         name, sha256 = state["name"], state["sha256"]
         if not re.fullmatch(r"bsl-language-server-[A-Za-z0-9._-]+-exec\.jar", name):
-            raise ValueError("некорректное имя JAR в кеше")
+            raise ValueError("некоректна назва JAR у кеші")
         jar = cache / name
         if not jar.is_file() or digest(jar) != sha256:
-            raise ValueError("JAR отсутствует или повреждён; запусти без --no-install")
+            raise ValueError("JAR відсутній або пошкоджений; запусти без --no-install")
         return jar
 
     name, url, sha256 = release_asset()
@@ -344,7 +344,7 @@ def java_candidates(explicit: Path | None, platform: str) -> list[str]:
 
 
 def resolve_java(explicit: Path | None, platform: str = sys.platform) -> str:
-    problem = "не найден исполняемый файл"
+    problem = "виконуваний файл не знайдено"
     for path in java_candidates(explicit, platform):
         if not Path(path).is_file():
             continue
@@ -364,7 +364,7 @@ def resolve_java(explicit: Path | None, platform: str = sys.platform) -> str:
                 details or f"java -version: код {version.returncode}", 130
             )
     raise RuntimeError(
-        f"Java не запускается: {problem}. Проверь --java, JAVA_HOME или PATH"
+        f"Java не запускається: {problem}. Перевір --java, JAVA_HOME або PATH"
     )
 
 
@@ -379,9 +379,9 @@ def java_failure(log: Path, code: int) -> str:
         if versions:
             required, installed = map(int, versions.groups())
             if required >= 49 and installed >= 49:
-                return f"Несовместимая Java: JAR требует Java {required - 44}+, запущена Java {installed - 44}. Укажи нужную через --java"
-        return "Несовместимая версия Java для этого JAR; укажи нужную через --java (детали: --debug)"
-    return f"BSL LS завершился с кодом {code}; подробности: --debug"
+                return f"Несумісна Java: JAR потребує Java {required - 44}+, запущено Java {installed - 44}. Вкажи потрібну через --java"
+        return "Несумісна версія Java для цього JAR; вкажи потрібну через --java (деталі: --debug)"
+    return f"BSL LS завершився з кодом {code}; подробиці: --debug"
 
 
 def findings(report: Path, root: Path, threshold: Severity) -> ConsoleReport:
@@ -425,7 +425,7 @@ def format_snapshot(src: Path) -> dict[Path, str]:
     suffixes = {".bsl", ".os"}
     if src.is_file():
         if src.suffix.lower() not in suffixes:
-            raise ValueError("format принимает только .bsl или .os")
+            raise ValueError("format приймає лише .bsl або .os")
         paths = [src]
     elif src.is_dir():
         paths = []
@@ -440,18 +440,18 @@ def format_snapshot(src: Path) -> dict[Path, str]:
                 path = directory / name
                 if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
                     raise ValueError(
-                        f"format: ссылочный каталог не поддерживается: {path}"
+                        f"format: каталог-посилання не підтримується: {path}"
                     )
             for name in names:
                 path = directory / name
                 if path.suffix.lower() in suffixes:
                     if path.is_symlink() or not path.is_file():
-                        raise ValueError(f"format: не обычный файл: {path}")
+                        raise ValueError(f"format: не звичайний файл: {path}")
                     paths.append(path)
     else:
-        raise ValueError(f"источник не найден: {src}")
+        raise ValueError(f"джерело не знайдено: {src}")
     if not paths:
-        raise ValueError("format: не найдено файлов .bsl или .os")
+        raise ValueError("format: не знайдено файлів .bsl або .os")
     return {path: digest(path) for path in sorted(paths)}
 
 
@@ -471,7 +471,7 @@ def lsp_offset(text: str, position: Position) -> int:
     # LSP defaults to UTF-16 code units, not Python code points.
     lines = text.split("\n")
     if position.line >= len(lines):
-        raise ValueError("format: LSP вернул строку вне документа")
+        raise ValueError("format: LSP повернув рядок поза документом")
     line = lines[position.line]
     units = 0
     for index, char in enumerate(line):
@@ -479,11 +479,11 @@ def lsp_offset(text: str, position: Position) -> int:
             break
         units += 2 if ord(char) > 0xFFFF else 1
         if units > position.character:
-            raise ValueError("format: LSP вернул позицию внутри UTF-16 пары")
+            raise ValueError("format: LSP повернув позицію всередині пари UTF-16")
     else:
         index = len(line)
     if units != position.character:
-        raise ValueError("format: LSP вернул колонку вне строки")
+        raise ValueError("format: LSP повернув стовпець поза рядком")
     return sum(len(previous) + 1 for previous in lines[: position.line]) + index
 
 
@@ -499,7 +499,7 @@ def apply_format_edits(text: str, edits: list[FormatEdit]) -> str:
     previous_end = 0
     for start, end, _ in ranges:
         if start < previous_end or end < start:
-            raise ValueError("format: некорректные или пересекающиеся правки LSP")
+            raise ValueError("format: некоректні або перехресні правки LSP")
         previous_end = end
     for start, end, replacement in reversed(ranges):
         text = text[:start] + replacement + text[end:]
@@ -549,16 +549,16 @@ class LspFormatter:
                     key, value = line.decode("ascii").split(":", 1)
                     headers[key.lower()] = value.strip()
                 else:
-                    raise RuntimeError("format: LSP закрыл поток")
+                    raise RuntimeError("format: LSP закрив потік")
                 size = int(headers["content-length"])
                 if not 0 < size <= 128 << 20:
-                    raise ValueError("format: недопустимый размер ответа LSP")
+                    raise ValueError("format: неприпустимий розмір відповіді LSP")
                 body = stream.read(size)
                 if len(body) != size:
-                    raise RuntimeError("format: неполный ответ LSP")
+                    raise RuntimeError("format: неповна відповідь LSP")
                 message = json.loads(body)
                 if not isinstance(message, dict):
-                    raise TypeError("format: неверный ответ LSP")
+                    raise TypeError("format: некоректна відповідь LSP")
                 self.messages.put(message)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
             self.messages.put(error)
@@ -613,7 +613,7 @@ class LspFormatter:
                 error = reply["error"]
                 raise RuntimeError(f"LSP {method}: {error}")
             if "result" not in reply:
-                raise RuntimeError(f"LSP {method}: отсутствует результат")
+                raise RuntimeError(f"LSP {method}: відсутній результат")
             return reply["result"]
 
     def initialize(self, root: Path) -> None:
@@ -629,9 +629,9 @@ class LspFormatter:
         )
         capabilities = result.get("capabilities", {})
         if not capabilities.get("documentFormattingProvider"):
-            raise RuntimeError("BSL LS не поддерживает форматирование документов")
+            raise RuntimeError("BSL LS не підтримує форматування документів")
         if capabilities.get("positionEncoding", "utf-16") != "utf-16":
-            raise RuntimeError("format: неподдерживаемая кодировка позиций LSP")
+            raise RuntimeError("format: непідтримуване кодування позицій LSP")
         self.notify("initialized", {})
 
     def format_document(self, path: Path, text: str) -> str:
@@ -664,7 +664,7 @@ class LspFormatter:
         self.process.wait(timeout=self.remaining())
         if self.process.returncode:
             raise RuntimeError(
-                f"format: BSL LS завершился с кодом {self.process.returncode}"
+                f"format: BSL LS завершився з кодом {self.process.returncode}"
             )
 
 
@@ -689,9 +689,7 @@ def format_sources(
             for path, original_digest in before.items():
                 raw = path.read_bytes()
                 if hashlib.sha256(raw).hexdigest() != original_digest:
-                    raise RuntimeError(
-                        f"format: файл изменился во время работы: {path}"
-                    )
+                    raise RuntimeError(f"format: файл змінився під час роботи: {path}")
                 bom = raw.startswith(b"\xef\xbb\xbf")
                 original = raw.decode("utf-8-sig")
                 newline = "\r\n" if "\r\n" in original else "\n"
@@ -714,11 +712,11 @@ def format_sources(
                     stream.close()
     if format_snapshot(src) != before:
         raise RuntimeError(
-            "format: исходники изменились во время работы; запись отменена"
+            "format: вихідні файли змінилися під час роботи; запис скасовано"
         )
     for path, data in changed.items():
         if digest(path) != before[path]:
-            raise RuntimeError(f"format: исходник изменён перед записью: {path}")
+            raise RuntimeError(f"format: вихідний файл змінено перед записом: {path}")
         atomic_source_write(path, data)
     return ConsoleFormatReport(file_count=len(before), changed_count=len(changed))
 
@@ -726,11 +724,11 @@ def format_sources(
 def run(args: argparse.Namespace) -> int:
     formatting = args.command == "format"
     if formatting and args.src.is_symlink():
-        raise ValueError("format: символическая ссылка вместо источника")
+        raise ValueError("format: символічне посилання замість джерела")
     src = args.src.resolve()
     before = format_snapshot(src) if formatting else {}
     if not formatting and not src.is_dir():
-        raise ValueError(f"каталог исходников не найден: {src}")
+        raise ValueError(f"каталог вихідних файлів не знайдено: {src}")
     java = resolve_java(args.java)
     cache = args.cache_dir or default_cache_dir()
     with tempfile.TemporaryDirectory(prefix="check-bsl-") as d:
@@ -772,17 +770,17 @@ def run(args: argparse.Namespace) -> int:
                 raise RuntimeError(java_failure(log, result.returncode))
             report = out / "bsl-json.json"
             if not report.is_file():
-                raise ValueError("BSL LS не создал JSON-отчёт; используй --debug")
+                raise ValueError("BSL LS не створив JSON-звіт; використовуй --debug")
             result_report = findings(report, src, LEVELS[args.level])
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
             if formatting:
                 detail = (
-                    f"BSL LS не завершился за {args.timeout} с"
+                    f"BSL LS не завершився за {args.timeout} с"
                     if isinstance(exc, subprocess.TimeoutExpired)
                     else str(exc)
                 )
                 raise RuntimeError(
-                    f"format: {detail}; возможны частичные изменения, проверь diff"
+                    f"format: {detail}; можливі часткові зміни, перевір diff"
                 ) from exc
             raise
         finally:
@@ -801,7 +799,7 @@ def run(args: argparse.Namespace) -> int:
 def positive(raw: str) -> int:
     value = int(raw)
     if value < 1:
-        raise argparse.ArgumentTypeError("ожидается целое число больше нуля")
+        raise argparse.ArgumentTypeError("очікується ціле число більше нуля")
     return value
 
 
@@ -813,101 +811,101 @@ def main() -> int:
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(
         prog="check_bsl.py",
-        description="BSL Language Server: диагностика (check) и форматирование (format).",
+        description="BSL Language Server: діагностика (check) та форматування (format).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Примеры использования для AI-агентов:
+        epilog="""Приклади використання для AI-агентів:
 
-  # Диагностика без изменения исходников
+  # Діагностика без зміни вихідних файлів
   uv run check_bsl.py check src
 
-  # Форматирование каталога (изменяет исходники)
+  # Форматування каталогу (змінює вихідні файли)
   uv run check_bsl.py format src
 
-  # Форматирование одного файла
+  # Форматування одного файла
   uv run check_bsl.py format src/Module.bsl
 
-  # Дополнительные диагностики с ограничением вывода
+  # Додаткові діагностичні зауваження з обмеженням виводу
   uv run check_bsl.py check src --level Warning --max-findings 10
 
-  # Старый синтаксис: check
+  # Старий синтаксис: check
   uv run check_bsl.py src
 
   uv run check_bsl.py check --help
   uv run check_bsl.py format --help
 
-Для AI-агента: используй check для проверки, format только для запрошенных файлов.
-После format проверь git diff и повтори check.
-Код 1: разбери выведенные диагностики; при усечении увеличь --max-findings.
-Код 2: исправь проблему запуска, при необходимости повтори с --debug.
+Для AI-агента: використовуй check для перевірки, format лише для запитаних файлів.
+Після format перевір git diff та повтори check.
+Код 1: проаналізуй виведені зауваження; якщо вивід обмежено, збільш --max-findings.
+Код 2: усунь проблему запуску, за потреби повтори з --debug.
 
-Python 3.11+ и Java на macOS, Windows или Linux.
-Без --jar проверяется последний стабильный релиз GitHub; JAR кешируется.
-Для полностью офлайн-запуска прогрей кеш uv и BSL LS, затем используй
-UV_OFFLINE=1 и --no-install (в PowerShell: $env:UV_OFFLINE="1").
+Python 3.11+ та Java на macOS, Windows або Linux.
+Без --jar перевіряється останній стабільний реліз GitHub; JAR кешується.
+Для запуску без мережі підготуй кеш uv та BSL LS, потім використовуй
+UV_OFFLINE=1 та --no-install (у PowerShell: $env:UV_OFFLINE="1").
 
-Коды выхода: 0 - успех; 1 - найдены диагностики (только check);
-2 - ошибка аргументов или запуска, результат не считается успешным.
-format изменяет исходники на месте; при ошибке возможны частичные изменения.""",
+Коди виходу: 0 - успіх; 1 - знайдено зауваження (лише check);
+2 - помилка аргументів або запуску, результат не вважається успішним.
+format змінює вихідні файли на місці; у разі помилки можливі часткові зміни.""",
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
-        "--java", type=Path, metavar="PATH", help="явный путь к java или java.exe"
+        "--java", type=Path, metavar="PATH", help="явний шлях до java або java.exe"
     )
     common.add_argument(
         "--jar",
         type=Path,
         metavar="PATH",
-        help="существующий доверенный JAR или путь, куда скачать новый",
+        help="наявний довірений JAR або шлях для завантаження нового",
     )
     common.add_argument(
         "--cache-dir",
         type=Path,
         metavar="PATH",
-        help="записываемый кеш JAR; по умолчанию системный каталог кеша",
+        help="кеш JAR із правом запису; типово системний каталог кешу",
     )
     common.add_argument(
         "--no-install",
         action="store_true",
-        help="без обращений к GitHub: использовать кеш или существующий --jar",
+        help="без звернень до GitHub: використовувати кеш або наявний --jar",
     )
     common.add_argument(
         "--timeout",
         type=positive,
         default=120,
         metavar="SECONDS",
-        help="лимит работы Java, SECONDS >= 1 (по умолчанию: 120)",
+        help="ліміт часу роботи Java, SECONDS >= 1 (типово: 120)",
     )
     common.add_argument(
-        "--debug", action="store_true", help="до 12 строк лога Java в stderr"
+        "--debug", action="store_true", help="до 12 рядків журналу Java в stderr"
     )
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser(
         "check",
         parents=[common],
-        help="диагностика, исходники не изменяются",
-        description="Диагностика BSL; вывод файл:строка:колонка [код] сообщение.",
+        help="діагностика, вихідні файли не змінюються",
+        description="Діагностика BSL; вивід файл:рядок:стовпець [код] повідомлення.",
     )
-    check.add_argument("src", type=Path, metavar="SRC", help="каталог исходников")
+    check.add_argument("src", type=Path, metavar="SRC", help="каталог вихідних файлів")
     check.add_argument(
         "--level",
         choices=LEVELS,
         default="Error",
-        help="минимальная серьёзность, включая более важные (по умолчанию: Error)",
+        help="мінімальний рівень важливості, включно з вищими (типово: Error)",
     )
     check.add_argument(
         "--max-findings",
         type=positive,
         default=20,
         metavar="N",
-        help="максимум строк диагностик, N >= 1 (по умолчанию: 20)",
+        help="максимум рядків діагностики, N >= 1 (типово: 20)",
     )
     fmt = sub.add_parser(
         "format",
         parents=[common],
-        help="форматирование, изменяет файлы на месте",
-        description="Форматирует BSL через LSP-форматтер сервера. Не исправляет диагностики. Проверь git diff.",
+        help="форматування, змінює файли на місці",
+        description="Форматує BSL через LSP-форматер сервера. Не виправляє зауваження. Перевір git diff.",
     )
-    fmt.add_argument("src", type=Path, metavar="SRC", help="каталог или файл .bsl/.os")
+    fmt.add_argument("src", type=Path, metavar="SRC", help="каталог або файл .bsl/.os")
     argv = sys.argv[1:]
     # Preserve the original invocation: check_bsl.py DIR [check options].
     if argv and argv[0] not in ("check", "format", "-h", "--help"):
@@ -916,14 +914,14 @@ format изменяет исходники на месте; при ошибке 
     try:
         return run(args)
     except subprocess.TimeoutExpired:
-        failure = ConsoleFailure(message=f"BSL LS не завершился за {args.timeout} с")
+        failure = ConsoleFailure(message=f"BSL LS не завершився за {args.timeout} с")
     except ValidationError as e:
         first = e.errors(include_input=False, include_context=False, include_url=False)[
             0
         ]
         location = ".".join(map(str, first["loc"])) or "report"
         failure = ConsoleFailure(
-            message=f"некорректный отчёт BSL: {location} ({first['type']})"
+            message=f"некоректний звіт BSL: {location} ({first['type']})"
         )
     except (
         OSError,
