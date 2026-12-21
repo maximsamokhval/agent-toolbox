@@ -9,6 +9,7 @@
 | Інструмент | Призначення | Команда |
 | :--- | :--- | :--- |
 | [check_bsl.py](scripts/check_bsl.py) | Діагностика та форматування 1С/BSL | `uv run scripts/check_bsl.py check src` |
+| [v8_archive.py](scripts/v8_archive.py) | Розпаковка та збірка контейнерів 1С | `uv run scripts/v8_archive.py extract report.epf output/report` |
 | [pdf_to_md.py](scripts/pdf_to_md.py) | Перетворення PDF на Markdown | `uv run scripts/pdf_to_md.py report.pdf` |
 
 **Вимоги:** [uv](https://docs.astral.sh/uv/getting-started/installation/), Python 3.11–3.14 для PDF (BSL: 3.11+), сумісна Java для BSL Language Server (перевірено на Java 21). `uv` підбирає Python і встановлює Python-залежності під час першого запуску. Для отримання залежностей та нового JAR потрібен інтернет.
@@ -18,6 +19,7 @@ git clone https://github.com/maximsamokhval/agent-toolbox.git
 cd agent-toolbox
 uv run scripts/check_bsl.py --help
 uv run scripts/pdf_to_md.py --help
+uv run scripts/v8_archive.py --help
 ```
 
 ## Toolbox: інструкція для AI-агента
@@ -25,7 +27,7 @@ uv run scripts/pdf_to_md.py --help
 Скопіюй цей блок у завдання для агента або в `AGENTS.md` свого проєкту.
 
 ```text
-Використовуй Agent Toolbox для перевірки BSL і читання PDF.
+Використовуй Agent Toolbox для перевірки BSL, читання PDF та роботи з контейнерами 1С.
 
 1. Перевір наявність git та uv (git --version, uv --version).
    Якщо uv відсутній, скористайся офіційною інструкцією:
@@ -49,6 +51,10 @@ uv run scripts/pdf_to_md.py --help
 
    Перетворення PDF на Markdown:
    uv run .tools/agent-toolbox/scripts/pdf_to_md.py report.pdf
+
+   Розпаковка та збірка контейнерів 1С (нові шляхи):
+   uv run .tools/agent-toolbox/scripts/v8_archive.py extract report.epf source
+   uv run .tools/agent-toolbox/scripts/v8_archive.py build source rebuilt.epf
 
 4. Аналізуй стислий результат і код виходу:
    0 — операція успішна;
@@ -154,6 +160,24 @@ OK: "/path/to/report.md" | символів: 116 | байтів: 193
 
 Використовується MarkItDown із PDF-залежностями, без плагінів, API-ключів або хмарного OCR. Збереження складних таблиць і початкового макета не гарантоване. Не підмінюй відсутній текст припущенням: для сканів потрібен OCR.
 
+## 03 · 1С: розпаковка та збірка контейнерів
+
+[v8unpack](https://github.com/saby-integration/v8unpack) 1.2.15 (MIT) читає CF, CFE, EPF і ERF без встановленої платформи 1С. Пакет містить `src/` (JSON, BSL та ресурси), можливі відносні include поруч із ним і `.v8-archive.json` із версією рушія та типом контейнера. Це **не** XML конфігуратора.
+
+```bash
+uv run scripts/v8_archive.py extract report.epf source --json
+uv run scripts/check_bsl.py check source
+uv run scripts/v8_archive.py build source rebuilt.epf
+uv run scripts/v8_archive.py extract app.cf app-source --timeout 600 --processes 2
+```
+
+Консоль: `OK: Розпаковано ".../source" | BSL: 6 | JSON: 13 | інші: 1`. Код 0 — результат створено; 2 — помилка. `--json` повертає типізований результат; `--debug` додає до восьми рядків журналу рушія в stderr. Перший запуск потребує мережі для uv; далі можна запускати з підготовленим кешем через `uv run --offline`.
+
+- Результат має бути новим, батьківський каталог — наявним. Вхідні файли не перезаписуються. Не запускай паралельні операції на одному шляху.
+- Збірка повторно розпаковує контейнер і порівнює склад файлів та SHA-256 вмісту (крім службових заголовків `src/Configuration.json`, `src/ConfigurationExtension.json`, у яких рушій генерує версії та хеші). Це не доводить коректність заголовків чи працездатність у 1С. Перевіряй у тестовій базі перед застосуванням. Інші відмінності JSON блокують збірку; після перевірки причини можна явно використати `--allow-metadata-drift`. JSON-звіт показує кількість і до 10 шляхів змінених метаданих. Відмінності BSL, ресурсів або складу файлів завжди блокують публікацію.
+- Не видаляй маніфест із пакета: при збірці перевіряється точна версія рушія та тип контейнера. Для звичайного дерева v8unpack без маніфесту джерело має бути самодостатнім.
+- Працюй тільки з довіреними файлами в ізольованому робочому середовищі. Рушій може обробляти відносні include, тимчасові каталоги не є захисною пісочницею. Багатопродуктові індекси не підтримуються. Не додавай робочі контейнерні файли або розпаковані дані до публічного Git.
+
 ## Структура
 
 ```text
@@ -162,11 +186,13 @@ agent-toolbox/
 ├── README.md            # каталог і приклади
 ├── scripts/
 │   ├── check_bsl.py     # діагностика та форматування
-│   └── pdf_to_md.py     # локальне перетворення PDF
+│   ├── pdf_to_md.py     # локальне перетворення PDF
+│   └── v8_archive.py    # контейнери 1С
 └── tests/
     ├── fixtures/        # синтетичні вхідні дані
     ├── test_check_bsl.py
-    └── test_pdf_to_md.py
+    ├── test_pdf_to_md.py
+    └── test_v8_archive.py
 ```
 
 ## Перевірка
@@ -178,6 +204,16 @@ uvx ruff check scripts tests
 uvx ruff format --check scripts tests
 uv run --no-project python -m unittest discover -s tests -v
 ```
+
+Для реальних round-trip тестів v8unpack потрібен окремий checkout публічних тестових контейнерів upstream (не додається до Toolbox). Наприклад у Linux/macOS:
+
+```bash
+git clone https://github.com/saby-integration/v8unpack.git /tmp/v8unpack-fixtures
+git -C /tmp/v8unpack-fixtures checkout deba8926fab78f67b8c362c010397a38967a2820
+V8_TEST_FIXTURES=/tmp/v8unpack-fixtures/tests uv run --no-project python -m unittest discover -s tests -p test_v8_archive.py -v
+```
+
+Без `V8_TEST_FIXTURES` запускаються негативні CLI-тести, а реальні контейнери пропускаються. У Windows задай змінну через `$env:V8_TEST_FIXTURES = 'C:\path\v8unpack-fixtures\tests'`.
 
 ## Додавання інструмента
 
