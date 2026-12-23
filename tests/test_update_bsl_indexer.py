@@ -6,8 +6,11 @@ import argparse
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -121,6 +124,109 @@ class TestUpdater(unittest.TestCase):
                 updater.start_daemon(
                     Path("indexer.exe"), {}, Path(temp) / "daemon.log", [], 1800
                 )
+
+    @unittest.skipUnless(
+        os.name == "nt" and os.environ.get("TOOLBOX_TEST_BSL_EXE"),
+        "Потрібен явно вказаний тестовий Windows binary",
+    )
+    def test_orphan_daemon_opt_in_in_isolated_home(self):
+        # Копія exe та synthetic repo; робочі індекси не використовуються.
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            exe = home / "bsl-indexer.exe"
+            shutil.copy2(os.environ["TOOLBOX_TEST_BSL_EXE"], exe)
+            root = home / "fixture"
+            root.mkdir()
+            (root / "Example.bsl").write_text(
+                "Procedure Test() Export\nEndProcedure\n", encoding="utf-8"
+            )
+            (home / "daemon.toml").write_text(
+                "[[paths]]\npath = " + json.dumps(str(root)) + '\nlanguage = "bsl"\n',
+                encoding="utf-8",
+            )
+            env = {
+                **os.environ,
+                "CODE_INDEX_HOME": str(home),
+                "TOOLBOX_INDEXER_EXE": str(exe),
+                "TOOLBOX_STOP_ORPHAN": "0",
+            }
+            updater.run(exe, ["index", str(root), "--force"], env, 60)
+            diagnostic = home / "daemon-test-output.log"
+            with diagnostic.open("wb") as file:
+                process = subprocess.Popen(
+                    [str(exe), "daemon", "run"],
+                    env=env,
+                    stdout=file,
+                    stderr=subprocess.STDOUT,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            runtime = home / "daemon.json"
+            try:
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline:
+                    try:
+                        status = updater.daemon_status(exe, env)
+                        if updater.daemon_ready(
+                            status, updater.read_version(exe, env), [("fixture", root)]
+                        ):
+                            break
+                    except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+                        pass
+                    time.sleep(1)
+                else:
+                    self.fail(
+                        "Ізольований демон не готовий: "
+                        + diagnostic.read_text(encoding="utf-8", errors="replace")[
+                            -2000:
+                        ]
+                    )
+                original_pid = status["pid"]
+                runtime.rename(home / "daemon.json.fixture-backup")
+                # Без opt-in процес залишається; з opt-in видаляється тільки ця копія.
+                with self.assertRaises(RuntimeError):
+                    updater.stop_local(exe, env, grace_seconds=1)
+                ps = (
+                    "$p=Get-CimInstance Win32_Process -Filter "
+                    f"'ProcessId={original_pid}'; "
+                    "if($p -and $p.ExecutablePath -eq $env:TOOLBOX_INDEXER_EXE){exit 0};exit 1"
+                )
+                alive = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-Command", ps],
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(alive.returncode, 0)
+                updater.stop_local(
+                    exe, {**env, "TOOLBOX_STOP_ORPHAN": "1"}, grace_seconds=1
+                )
+                dead = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-Command", ps],
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(dead.returncode, 1)
+            finally:
+                # Обмежено точною копією exe у tempfile, не торкається іншої інсталяції.
+                subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-Command",
+                        (
+                            "Get-CimInstance Win32_Process | Where-Object "
+                            "{$_.ExecutablePath -eq $env:TOOLBOX_INDEXER_EXE} | "
+                            "ForEach-Object {Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue}"
+                        ),
+                    ],
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                )
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
 
     def test_numeric_version(self):
         self.assertGreater(

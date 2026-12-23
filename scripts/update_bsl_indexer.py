@@ -161,29 +161,56 @@ def backup_db(source: Path, target: Path) -> None:
         db.backup(copy)
 
 
-def stop_local(exe: Path, env: dict[str, str]) -> None:
+def stop_local(exe: Path, env: dict[str, str], *, grace_seconds: int = 30) -> None:
     # Не зупиняємо Codex, віддалені процеси або інші інсталяції.
     try:
         run(exe, ["daemon", "stop"], env)
-    except RuntimeError:
+    except (RuntimeError, subprocess.TimeoutExpired):
         # Відсутність демона допустима, але перевіряємо процес.
         pass
     time.sleep(3)
     ps = r"""
 $ErrorActionPreference='Stop'
 $target=$env:TOOLBOX_INDEXER_EXE
-Get-CimInstance Win32_Process |
-Where-Object {$_.ExecutablePath -eq $target -and $_.CommandLine -match '\sserve(\s|$)'} |
-ForEach-Object {Stop-Process -Id $_.ProcessId -ErrorAction Stop}
-$deadline=(Get-Date).AddSeconds(30)
+$runtime=Join-Path $env:CODE_INDEX_HOME 'daemon.json'
+function LocalProcesses {
+    @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -eq $target})
+}
+$deadline=(Get-Date).AddSeconds([int]$env:TOOLBOX_STOP_GRACE)
 do {
-    $left=Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -eq $target}
+    $left=@(LocalProcesses)
     if (-not $left) {exit 0}
+    $left |
+        Where-Object {$_.CommandLine -match '\sserve(\s|$)'} |
+        ForEach-Object {Stop-Process -Id $_.ProcessId -ErrorAction Stop}
     Start-Sleep -Seconds 1
 } while ((Get-Date) -lt $deadline)
+$left=@(LocalProcesses)
+if (-not $left) {exit 0}
+# Аварійне завершення тільки одного осиротілого демона виділеного exe.
+# Будь-який інший процес (зокрема index) або runtime-файл блокує дію.
+if ($env:TOOLBOX_STOP_ORPHAN -eq '1' -and
+    -not (Test-Path -LiteralPath $runtime) -and
+    $left.Count -eq 1 -and $left[0].CommandLine -match '\sdaemon\s+run\s*$') {
+    $candidate=$left[0]
+    $fresh=Get-CimInstance Win32_Process -Filter "ProcessId=$($candidate.ProcessId)"
+    if ($fresh -and $fresh.ExecutablePath -eq $target -and
+        $fresh.CreationDate -eq $candidate.CreationDate -and
+        $fresh.CommandLine -eq $candidate.CommandLine -and
+        -not (Test-Path -LiteralPath $runtime) -and
+        @(LocalProcesses).Count -eq 1) {
+        Stop-Process -Id $fresh.ProcessId -ErrorAction Stop
+        Start-Sleep -Seconds 1
+        if (-not @(LocalProcesses)) {exit 0}
+    }
+}
 exit 1
 """
-    local_env = {**env, "TOOLBOX_INDEXER_EXE": str(exe)}
+    local_env = {
+        **env,
+        "TOOLBOX_INDEXER_EXE": str(exe),
+        "TOOLBOX_STOP_GRACE": str(grace_seconds),
+    }
     checked = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
         env=local_env,
@@ -299,7 +326,11 @@ def update(args: argparse.Namespace) -> Result:
         raise RuntimeError("Цей інструмент призначений для Windows")
     exe = args.exe.resolve(strict=True)
     home = args.home.resolve(strict=True)
-    env = {**os.environ, "CODE_INDEX_HOME": str(home)}
+    env = {
+        **os.environ,
+        "CODE_INDEX_HOME": str(home),
+        "TOOLBOX_STOP_ORPHAN": "1" if getattr(args, "stop_orphan", False) else "0",
+    }
     marker = home / "toolbox-updates" / "pending.json"
     if marker.exists():
         raise RuntimeError(
@@ -423,6 +454,11 @@ def main() -> int:
         type=int,
         default=1800,
         help="Час очікування готовності всіх шляхів (с), типово 1800",
+    )
+    parser.add_argument(
+        "--stop-orphan",
+        action="store_true",
+        help="Лише для виділеного exe: завершити один осиротілий демон без daemon.json",
     )
     parser.add_argument(
         "--log-file", type=Path, help="Додати результат до локального журналу JSONL"
