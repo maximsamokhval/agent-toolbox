@@ -13,7 +13,7 @@
 | [pdf_to_md.py](scripts/pdf_to_md.py) | Перетворення PDF на Markdown | `uv run scripts/pdf_to_md.py report.pdf` |
 | [update_bsl_indexer.py](scripts/update_bsl_indexer.py) | Оновлення Code Index MCP та переіндексація (Windows) | `uv run scripts/update_bsl_indexer.py --help` |
 
-**Вимоги:** [uv](https://docs.astral.sh/uv/getting-started/installation/), Python 3.11–3.14 для PDF (BSL: 3.11+), сумісна Java для BSL Language Server (перевірено на Java 21). `uv` підбирає Python і встановлює Python-залежності під час першого запуску. Для отримання залежностей та нового JAR потрібен інтернет.
+**Вимоги:** [uv](https://docs.astral.sh/uv/getting-started/installation/), Python 3.11–3.14 для PDF (BSL: 3.11+), сумісна Java для BSL Language Server (мінімум залежить від JAR; з 1.1.0-rc.12 потрібна Java 25+). `uv` підбирає Python і встановлює Python-залежності під час першого запуску. Для отримання залежностей та нового JAR потрібен інтернет.
 
 ```bash
 git clone https://github.com/maximsamokhval/agent-toolbox.git
@@ -120,7 +120,9 @@ OK: format; змінено: 2/2
 
 ### Кеш і відтворюваність
 
-Скрипт перевіряє Java, завантажує останній стабільний JAR з [релізів BSL Language Server](https://github.com/1c-syntax/bsl-language-server/releases/latest) і перевіряє SHA-256. Номер версії не задано жорстко.
+Скрипт завантажує останній стабільний JAR з [релізів BSL Language Server](https://github.com/1c-syntax/bsl-language-server/releases/latest) і перевіряє SHA-256. Номер версії не задано жорстко.
+
+Перед запуском скрипт визначає мінімальну Java за байткодом JAR (зокрема класами застосунку Spring Boot), а не за назвою релізу. Стабільний JAR працює із сумісною старішою Java; 1.1.0-rc.12 потребує Java 25+. Автоматично обирається сумісна встановлена Java з JAVA_HOME, PATH або типових каталогів JDK. Якщо її немає, скрипт повертає код 2 і точну вимогу до Java; системну Java не змінює та не встановлює без явної дії користувача.
 
 ```bash
 # Перший запуск зі спільним локальним кешем
@@ -133,7 +135,13 @@ uv run --offline scripts/check_bsl.py check src --cache-dir .cache/bsl --no-inst
 uv run scripts/check_bsl.py check src --jar path/to/bsl-language-server-exec.jar --no-install
 ```
 
-`--java PATH` перевизначає шлях до Java. `--timeout` обмежує час роботи рушія, `--debug` показує короткий фрагмент журналу в stderr. Для повністю автономного запуску без мережі спочатку підготуй кеш `uv`. Щоб приховати службові повідомлення встановлення під час першого запуску, використовуй `uv run --quiet`.
+`--java PATH` задає конкретну Java без автоматичного підбору. Наприклад, для локального перевіреного JAR RC12:
+
+```bash
+uv run scripts/check_bsl.py check src --jar path/to/bsl-language-server-1.1.0-rc.12-exec.jar --java path/to/jdk-25/bin/java --no-install
+```
+
+`--timeout` обмежує час роботи рушія, `--debug` показує короткий фрагмент журналу в stderr. Для повністю автономного запуску без мережі спочатку підготуй кеш `uv`. Щоб приховати службові повідомлення встановлення під час першого запуску, використовуй `uv run --quiet`.
 
 ## 02 · PDF → Markdown
 
@@ -222,6 +230,7 @@ agent-toolbox/
 └── tests/
     ├── fixtures/        # синтетичні вхідні дані
     ├── test_check_bsl.py
+    ├── test_bsl_java.py
     ├── test_pdf_to_md.py
     ├── test_update_bsl_indexer.py
     └── test_v8_archive.py

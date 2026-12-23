@@ -4,7 +4,8 @@
 # ///
 """Check or format BSL sources with compact, CI-friendly output.
 
-Requires compatible Java. uv installs the inline Pydantic dependency.
+Selects a compatible installed Java from the actual JAR bytecode.
+uv installs the inline Pydantic dependency.
 Check: 0 clean at the selected level, 1 findings, 2 execution failed.
 Format: 0 completed, 2 execution failed (inspect diff if writing failed).
 Reports and engine logs are temporary; --debug prints the log tail to stderr.
@@ -25,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from enum import IntEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, BinaryIO, Literal
@@ -314,7 +316,73 @@ def default_cache_dir(platform: str = sys.platform) -> Path:
     return base / "check-bsl"
 
 
-def java_candidates(explicit: Path | None, platform: str) -> list[str]:
+def required_java(jar: Path) -> int:
+    """Read executable class versions, not the release name or Build-Jdk header."""
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            with archive.open("META-INF/MANIFEST.MF") as manifest:
+                raw = manifest.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("маніфест JAR перевищує 64 КіБ")
+            # JAR manifest continuation lines start with a single space.
+            attributes = {}
+            for line in re.sub(r"\r?\n ", "", raw.decode("utf-8")).splitlines():
+                if not line:
+                    break
+                key, sep, value = line.partition(": ")
+                if sep:
+                    attributes[key.lower()] = value
+            entry = attributes.get("main-class")
+            if not entry:
+                raise ValueError("у JAR відсутній Main-Class")
+            names = set(archive.namelist())
+            main = entry.replace(".", "/") + ".class"
+            # Spring Boot launcher and application are compiled separately.
+            classes = {main}
+            if application := attributes.get("start-class"):
+                application = application.replace(".", "/") + ".class"
+                classes.add(
+                    "BOOT-INF/classes/" + application
+                    if "BOOT-INF/classes/" + application in names
+                    else application
+                )
+            # Scan the application's ordinary classes for a higher target.
+            # Exclude multi-release variants (the JVM selects compatible ones).
+            classes.update(
+                name
+                for name in names
+                if name.startswith("BOOT-INF/classes/")
+                and name.endswith(".class")
+                and "/META-INF/versions/" not in name
+            )
+            maximum = 0
+            for name in classes:
+                with archive.open(name) as class_file:
+                    header = class_file.read(8)
+                if len(header) != 8 or header[:4] != b"\xca\xfe\xba\xbe":
+                    raise ValueError("некоректний заголовок класу JAR")
+                maximum = max(maximum, int.from_bytes(header[6:8], "big"))
+            if maximum < 45:
+                raise ValueError("невідома версія байткоду Java")
+            return maximum - 44
+    except (zipfile.BadZipFile, KeyError, UnicodeError) as exc:
+        raise ValueError("неможливо визначити вимоги Java з JAR") from exc
+
+
+def java_major(output: str) -> int:
+    match = re.search(
+        r'(?:java|openjdk)\s+version\s+"([0-9]+)(?:\.([0-9]+))?', output, re.IGNORECASE
+    )
+    if not match:
+        raise ValueError("java -version не повернула відому версію")
+    first, second = match.groups()
+    major = int(second) if first == "1" and second else int(first)
+    if major < 1:
+        raise ValueError("некоректна версія Java")
+    return major
+
+
+def java_candidates(explicit: Path | None, platform: str, minimum: int) -> list[str]:
     if explicit is not None:
         return [str(explicit.expanduser().resolve())]
     name = "java.exe" if platform == "win32" else "java"
@@ -323,48 +391,102 @@ def java_candidates(explicit: Path | None, platform: str) -> list[str]:
         candidates.append(str(Path(home.strip('"')).expanduser() / "bin" / name))
     if found := shutil.which(name):
         candidates.append(found)
-    # macOS can expose only a launcher shim on PATH. Try the system JDK locator too.
-    if platform == "darwin" and Path("/usr/libexec/java_home").is_file():
+    # Look for side-by-side JDKs without altering user/system settings.
+    roots = [Path.home() / ".jdks", Path.home() / ".sdkman/candidates/java"]
+    if platform == "darwin":
+        if Path("/usr/libexec/java_home").is_file():
+            try:
+                result = subprocess.run(
+                    ["/usr/libexec/java_home", "-F", "-v", f"{minimum}+"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5,
+                    check=False,
+                )
+                if result.returncode == 0 and (home := result.stdout.strip()):
+                    candidates.append(str(Path(home) / "bin" / name))
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        roots.extend(
+            [
+                Path.home() / "Library/Java/JavaVirtualMachines",
+                Path("/Library/Java/JavaVirtualMachines"),
+                Path("/opt/homebrew/opt"),
+                Path("/usr/local/opt"),
+            ]
+        )
+    elif platform == "win32":
+        for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            if base := os.environ.get(env):
+                roots.extend(
+                    Path(base) / vendor
+                    for vendor in (
+                        "Java",
+                        "Eclipse Adoptium",
+                        "Microsoft",
+                        "Amazon Corretto",
+                        "Zulu",
+                    )
+                )
+    else:
+        roots.extend([Path("/usr/lib/jvm"), Path("/opt/java"), Path("/opt/jdk")])
+    for root in roots:
         try:
-            result = subprocess.run(
-                ["/usr/libexec/java_home"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        else:
-            if (home := result.stdout.strip()) and result.returncode == 0:
-                candidates.append(str(Path(home) / "bin" / name))
+            for child in sorted(root.iterdir()):
+                # Homebrew opt contains many non-JDK packages.
+                if root.name == "opt" and not child.name.startswith(
+                    ("openjdk", "temurin", "zulu")
+                ):
+                    continue
+                for home in (
+                    child,
+                    child / "Contents/Home",
+                    child / "libexec/openjdk.jdk/Contents/Home",
+                ):
+                    path = home / "bin" / name
+                    if path.is_file():
+                        candidates.append(str(path))
+        except OSError:
+            continue
     return list(dict.fromkeys(candidates))
 
 
-def resolve_java(explicit: Path | None, platform: str = sys.platform) -> str:
+def resolve_java(
+    explicit: Path | None, minimum: int, platform: str = sys.platform
+) -> str:
     problem = "виконуваний файл не знайдено"
-    for path in java_candidates(explicit, platform):
+    installed = set()
+    for path in java_candidates(explicit, platform, minimum):
         if not Path(path).is_file():
             continue
         try:
             version = subprocess.run(
                 [path, "-version"], capture_output=True, timeout=5, check=False
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            problem = str(exc)
-        else:
-            if version.returncode == 0:
-                return path
-            details = (version.stderr or version.stdout).decode(
+            details = (version.stderr + version.stdout).decode(
                 "utf-8", errors="replace"
             )
-            problem = compact(
-                details or f"java -version: код {version.returncode}", 130
-            )
+            if version.returncode == 0:
+                major = java_major(details)
+                installed.add(major)
+                if major >= minimum:
+                    return path
+            else:
+                problem = compact(
+                    details or f"java -version: код {version.returncode}", 100
+                )
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            problem = compact(str(exc), 100)
+    if installed:
+        found = ", ".join(map(str, sorted(installed)))
+        raise RuntimeError(
+            f"JAR потребує Java {minimum}+, знайдено Java {found}. "
+            f"Встанови JDK {minimum}+ або вкажи сумісну Java через --java"
+        )
     raise RuntimeError(
-        f"Java не запускається: {problem}. Перевір --java, JAVA_HOME або PATH"
+        f"JAR потребує Java {minimum}+: {problem}. Перевір --java, JAVA_HOME або PATH"
     )
 
 
@@ -729,7 +851,6 @@ def run(args: argparse.Namespace) -> int:
     before = format_snapshot(src) if formatting else {}
     if not formatting and not src.is_dir():
         raise ValueError(f"каталог вихідних файлів не знайдено: {src}")
-    java = resolve_java(args.java)
     cache = args.cache_dir or default_cache_dir()
     with tempfile.TemporaryDirectory(prefix="check-bsl-") as d:
         out = Path(d)
@@ -740,6 +861,7 @@ def run(args: argparse.Namespace) -> int:
             out if args.cache_dir is None else None,
             no_install=args.no_install,
         )
+        java = resolve_java(args.java, required_java(jar))
         log = out / "engine.log"
         try:
             if formatting:
@@ -827,6 +949,9 @@ def main() -> int:
   # Додаткові діагностичні зауваження з обмеженням виводу
   uv run check_bsl.py check src --level Warning --max-findings 10
 
+  # Перевірка з конкретними Java та JAR (без мережі BSL LS)
+  uv run check_bsl.py check src --java path/to/java --jar path/to/bsl.jar --no-install
+
   # Старий синтаксис: check
   uv run check_bsl.py src
 
@@ -838,7 +963,9 @@ def main() -> int:
 Код 1: проаналізуй виведені зауваження; якщо вивід обмежено, збільш --max-findings.
 Код 2: усунь проблему запуску, за потреби повтори з --debug.
 
-Python 3.11+ та Java на macOS, Windows або Linux.
+Python 3.11+ та сумісна Java на macOS, Windows або Linux.
+Вимоги Java визначаються з байткоду JAR; Java 25+ для BSL LS 1.1.0-rc.12.
+Автоматично обирається сумісна встановлена Java; системні налаштування незмінні.
 Без --jar перевіряється останній стабільний реліз GitHub; JAR кешується.
 Для запуску без мережі підготуй кеш uv та BSL LS, потім використовуй
 UV_OFFLINE=1 та --no-install (у PowerShell: $env:UV_OFFLINE="1").
@@ -849,7 +976,10 @@ format змінює вихідні файли на місці; у разі по�
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
-        "--java", type=Path, metavar="PATH", help="явний шлях до java або java.exe"
+        "--java",
+        type=Path,
+        metavar="PATH",
+        help="явний шлях до java або java.exe (без автоматичного підбору)",
     )
     common.add_argument(
         "--jar",
