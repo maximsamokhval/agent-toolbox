@@ -350,8 +350,12 @@ def update(args: argparse.Namespace) -> Result:
             os.replace(replacement, exe)
             changed = True
             for i, (_, path) in enumerate(roots):
+                # MCP-клієнт може повторно запустити демон між індексами.
+                # Перед кожною наступною індексацією перевіряємо ексклюзивність.
+                stop_local(exe, env)
                 rebuild(exe, path, env, work / f"index-{i}.log", args.timeout)
                 count += 1
+            stop_local(exe, env)
             start_daemon(exe, env, work / "daemon.log", roots, args.daemon_timeout)
             stopped = False
             (work / "complete").write_text(latest, encoding="utf-8")
