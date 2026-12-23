@@ -195,25 +195,75 @@ exit 1
         raise RuntimeError("Не вдалося зупинити локальний MCP-процес")
 
 
-def start_daemon(exe: Path, env: dict[str, str], log: Path, count: int) -> None:
-    with log.open("ab") as file:
-        subprocess.Popen(
-            [str(exe), "daemon", "run"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=file,
-            stderr=file,
-            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
-        )
-    for _ in range(60):
-        time.sleep(2)
+def daemon_status(exe: Path, env: dict[str, str]) -> dict:
+    return json.loads(run(exe, ["daemon", "status", "--json"], env, 10))
+
+
+def canonical_path(value: str) -> str:
+    return os.path.normcase(os.path.normpath(value.removeprefix("\\\\?\\")))
+
+
+def daemon_ready(status: dict, version: str, roots: list[tuple[str, Path]]) -> bool:
+    if status.get("status") != "running" or status.get("version") != version:
+        return False
+    entries = status.get("paths", [])
+    expected = {canonical_path(str(path)) for _, path in roots}
+    actual = {
+        canonical_path(entry["path"])
+        for entry in entries
+        if entry.get("status") == "ready"
+    }
+    return len(entries) == len(expected) and actual == expected
+
+
+def start_daemon(
+    exe: Path,
+    env: dict[str, str],
+    log: Path,
+    roots: list[tuple[str, Path]],
+    timeout: int,
+) -> None:
+    version = read_version(exe, env)
+    try:
+        status = daemon_status(exe, env)
+    except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+        status = {}
+    process = None
+    if status.get("status") != "running":
+        with log.open("ab") as file:
+            process = subprocess.Popen(
+                [str(exe), "daemon", "run"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=file,
+                stderr=file,
+                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
+            )
+    deadline = time.monotonic() + timeout
+    last = "статус недоступний"
+    while True:
+        running = False
         try:
-            status = run(exe, ["daemon", "status"], env, 10)
-            if read_version(exe, env) in status and status.count("[ready]") == count:
+            status = daemon_status(exe, env)
+            running = status.get("status") == "running"
+            if daemon_ready(status, version, roots):
                 return
-        except (RuntimeError, subprocess.TimeoutExpired):
-            pass
-    raise RuntimeError("Демон не підтвердив готовність")
+            last = ", ".join(
+                f"{entry.get('path')}: {entry.get('status')}"
+                for entry in status.get("paths", [])
+            ) or str(status.get("status"))
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError) as exc:
+            last = str(exc)
+        if process is not None and process.poll() is not None and not running:
+            raise RuntimeError(
+                f"Демон завершився: код {process.returncode}; журнал {log}"
+            )
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(5)
+    raise RuntimeError(
+        f"Демон не підтвердив готовність усіх шляхів за {timeout} с: {last}; журнал {log}"
+    )
 
 
 def rebuild(
@@ -302,7 +352,7 @@ def update(args: argparse.Namespace) -> Result:
             for i, (_, path) in enumerate(roots):
                 rebuild(exe, path, env, work / f"index-{i}.log", args.timeout)
                 count += 1
-            start_daemon(exe, env, work / "daemon.log", len(roots))
+            start_daemon(exe, env, work / "daemon.log", roots, args.daemon_timeout)
             stopped = False
             (work / "complete").write_text(latest, encoding="utf-8")
             marker.unlink()
@@ -326,7 +376,7 @@ def update(args: argparse.Namespace) -> Result:
             raise RuntimeError(f"Оновлення перервано: {work.name}: {exc}") from exc
         finally:
             if stopped:
-                start_daemon(exe, env, work / "restart.log", len(roots))
+                start_daemon(exe, env, work / "restart.log", roots, args.daemon_timeout)
         # Зберігаємо останню успішну резервну копію; невдалі спроби не чіпаємо.
         for previous in base.iterdir():
             if (
@@ -365,11 +415,17 @@ def main() -> int:
         "--timeout", type=int, default=3600, help="Ліміт секунд для одного індексу"
     )
     parser.add_argument(
+        "--daemon-timeout",
+        type=int,
+        default=1800,
+        help="Час очікування готовності всіх шляхів (с), типово 1800",
+    )
+    parser.add_argument(
         "--log-file", type=Path, help="Додати результат до локального журналу JSONL"
     )
     args = parser.parse_args()
-    if args.timeout <= 0:
-        parser.error("--timeout має бути більше нуля")
+    if args.timeout <= 0 or args.daemon_timeout <= 0:
+        parser.error("--timeout / --daemon-timeout має бути більше нуля")
     try:
         result = update(args)
     except Exception as exc:  # noqa: BLE001 - межа CLI

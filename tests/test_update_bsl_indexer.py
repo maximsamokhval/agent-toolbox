@@ -39,6 +39,89 @@ def read_db(path: Path) -> str:
 
 
 class TestUpdater(unittest.TestCase):
+    def test_daemon_ready_requires_exact_version_and_paths(self):
+        roots = [("a", Path("C:/GIT/a")), ("b", Path("C:/GIT/b"))]
+        state = {
+            "status": "running",
+            "version": "1.25.0",
+            "paths": [
+                {"path": str(roots[0][1]), "status": "ready"},
+                {"path": str(roots[1][1]), "status": "ready"},
+            ],
+        }
+        self.assertTrue(updater.daemon_ready(state, "1.25.0", roots))
+        self.assertFalse(updater.daemon_ready(state, "1.24.1", roots))
+        state["paths"][1]["path"] = "C:/GIT/unrelated"
+        self.assertFalse(updater.daemon_ready(state, "1.25.0", roots))
+        state["paths"][1] = {"path": str(roots[1][1]), "status": "indexing"}
+        self.assertFalse(updater.daemon_ready(state, "1.25.0", roots))
+
+    def test_slow_daemon_does_not_rollback_after_two_minutes(self):
+        root = [("a", Path("C:/GIT/a"))]
+        waiting = {
+            "status": "running",
+            "version": "1.25.0",
+            "paths": [{"path": str(root[0][1]), "status": "indexing"}],
+        }
+        ready = {
+            "status": "running",
+            "version": "1.25.0",
+            "paths": [{"path": str(root[0][1]), "status": "ready"}],
+        }
+        with (
+            patch.object(updater, "read_version", return_value="1.25.0"),
+            patch.object(
+                updater, "daemon_status", side_effect=[waiting] * 30 + [ready]
+            ),
+            patch.object(updater.time, "monotonic", side_effect=range(0, 2000, 5)),
+            patch.object(updater.time, "sleep"),
+            patch.object(updater.subprocess, "Popen") as spawn,
+        ):
+            updater.start_daemon(
+                Path("indexer.exe"), {}, Path("unused.log"), root, 1800
+            )
+            spawn.assert_not_called()
+
+    def test_daemon_timeout_preserves_last_status(self):
+        root = [("a", Path("C:/GIT/a"))]
+        waiting = {
+            "status": "running",
+            "version": "1.25.0",
+            "paths": [{"path": str(root[0][1]), "status": "indexing"}],
+        }
+        with (
+            patch.object(updater, "read_version", return_value="1.25.0"),
+            patch.object(updater, "daemon_status", return_value=waiting),
+            patch.object(updater.time, "monotonic", side_effect=[0, 1801]),
+            patch.object(updater.time, "sleep"),
+            self.assertRaisesRegex(RuntimeError, "indexing"),
+        ):
+            updater.start_daemon(
+                Path("indexer.exe"), {}, Path("unused.log"), root, 1800
+            )
+
+    @unittest.skipUnless(os.name == "nt", "Запуск демона підтримує Windows")
+    def test_daemon_early_exit_reports_failure(self):
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as temp:
+            mock_process = Mock()
+            mock_process.poll.return_value = 7
+            mock_process.returncode = 7
+            with (
+                patch.object(updater, "read_version", return_value="1.25.0"),
+                patch.object(
+                    updater,
+                    "daemon_status",
+                    side_effect=RuntimeError("not running"),
+                ),
+                patch.object(updater.subprocess, "Popen", return_value=mock_process),
+                self.assertRaisesRegex(RuntimeError, "7"),
+            ):
+                updater.start_daemon(
+                    Path("indexer.exe"), {}, Path(temp) / "daemon.log", [], 1800
+                )
+
     def test_numeric_version(self):
         self.assertGreater(
             updater.version_tuple("v1.22.0"), updater.version_tuple("1.9.9")
@@ -72,7 +155,9 @@ class TestUpdater(unittest.TestCase):
             path = Path(temp)
             exe = path / "bsl-indexer.exe"
             exe.write_text("1.22.0", encoding="utf-8")
-            args = argparse.Namespace(exe=exe, home=path, check_only=False, timeout=60)
+            args = argparse.Namespace(
+                exe=exe, home=path, check_only=False, timeout=60, daemon_timeout=1800
+            )
             with (
                 patch.object(updater, "read_version", return_value="1.22.0"),
                 patch.object(
@@ -101,7 +186,11 @@ class TestUpdater(unittest.TestCase):
                     encoding="utf-8",
                 )
                 args = argparse.Namespace(
-                    exe=exe, home=home, check_only=False, timeout=60
+                    exe=exe,
+                    home=home,
+                    check_only=False,
+                    timeout=60,
+                    daemon_timeout=1800,
                 )
 
                 def download(_url, _digest, work):
@@ -156,7 +245,9 @@ class TestUpdater(unittest.TestCase):
             marker = home / "toolbox-updates" / "pending.json"
             marker.parent.mkdir()
             marker.write_text("{}", encoding="utf-8")
-            args = argparse.Namespace(exe=exe, home=home, check_only=False, timeout=60)
+            args = argparse.Namespace(
+                exe=exe, home=home, check_only=False, timeout=60, daemon_timeout=1800
+            )
             with self.assertRaises(RuntimeError):
                 updater.update(args)
 
