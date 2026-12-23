@@ -178,6 +178,26 @@ uv run scripts/v8_archive.py extract app.cf app-source --timeout 600 --processes
 - Не видаляй маніфест із пакета: при збірці перевіряється точна версія рушія та тип контейнера. Для звичайного дерева v8unpack без маніфесту джерело має бути самодостатнім.
 - Працюй тільки з довіреними файлами в ізольованому робочому середовищі. Рушій може обробляти відносні include, тимчасові каталоги не є захисною пісочницею. Багатопродуктові індекси не підтримуються. Не додавай робочі контейнерні файли або розпаковані дані до публічного Git.
 
+## 04 — Оновлення Code Index MCP у Windows
+
+Автономний updater [Code Index MCP](https://github.com/Regsorm/code-index-mcp) перевіряє стабільний реліз GitHub. Якщо версія не змінилась, він не зупиняє демон і не перебудовує індекси. Перед новою версією перевіряє SHA-256, зберігає попередній виконуваний файл і SQLite-індекси, зупиняє тільки локальні процеси цього indexer, виконує `index <шлях> --force` послідовно для всіх `[[paths]]` у `daemon.toml`, перевіряє статистику й запускає демон.
+
+```powershell
+# Перевірити реліз без зміни файлів чи процесів
+uv run scripts/update_bsl_indexer.py --exe "C:\tools\bsl-indexer.exe" --home "C:\tools\code-index" --check-only
+
+# Оновити тільки за наявності нової стабільної версії
+uv run scripts/update_bsl_indexer.py --exe "C:\tools\bsl-indexer.exe" --home "C:\tools\code-index" --log-file "C:\tools\code-index\updater.jsonl"
+```
+
+- Вбудована довідка: `uv run scripts/update_bsl_indexer.py --help`. Параметр `--timeout` задає ліміт секунд для одного індексу.
+- Результат — компактний JSON; код 0 означає, що оновлення виконано, доступне або не потрібне (`status` уточнює стан), 2 — помилка.
+- Для щоденного запуску створіть завдання Windows Task Scheduler від імені поточного користувача: програма — повний шлях до `uv.exe`, аргументи — `run` та повний шлях до скрипту з параметрами, тригер — щодня, виконувати пропущений запуск і не запускати паралельні екземпляри. Перший запуск потребує інтернету.
+- Під час оновлення локальні MCP-з'єднання тимчасово розриваються. Якщо клієнт не під'єднався повторно, відкрийте нову сесію. Віддалені MCP-сервери та вихідний код не змінюються.
+- Зберігається остання успішна резервна копія в `CODE_INDEX_HOME/toolbox-updates`; результати невдалих спроб лишаються для перевірки. При помилці скрипт намагається відновити попередні індекси та версію. Якщо процес перервано або відкат не завершено, `pending.json` блокує наступне оновлення; перевірте резервну копію і стан демона, перш ніж прибирати маркер.
+- Перевірено на Windows: реальна перевірка актуальної версії й шість синтетичних тестів, зокрема відкат. Наступний реальний реліз перевірить повний цикл автоматичного оновлення.
+
+
 ## Структура
 
 ```text
@@ -187,11 +207,13 @@ agent-toolbox/
 ├── scripts/
 │   ├── check_bsl.py     # діагностика та форматування
 │   ├── pdf_to_md.py     # локальне перетворення PDF
+│   ├── update_bsl_indexer.py # щоденне оновлення у Windows
 │   └── v8_archive.py    # контейнери 1С
 └── tests/
     ├── fixtures/        # синтетичні вхідні дані
     ├── test_check_bsl.py
     ├── test_pdf_to_md.py
+    ├── test_update_bsl_indexer.py
     └── test_v8_archive.py
 ```
 
@@ -202,7 +224,7 @@ agent-toolbox/
 ```bash
 uvx ruff check scripts tests
 uvx ruff format --check scripts tests
-uv run --no-project python -m unittest discover -s tests -v
+uv run --no-project --with 'pydantic>=2.10,<3' python -m unittest discover -s tests -v
 ```
 
 Для реальних round-trip тестів v8unpack потрібен окремий checkout публічних тестових контейнерів upstream (не додається до Toolbox). Наприклад у Linux/macOS:
@@ -210,7 +232,7 @@ uv run --no-project python -m unittest discover -s tests -v
 ```bash
 git clone https://github.com/saby-integration/v8unpack.git /tmp/v8unpack-fixtures
 git -C /tmp/v8unpack-fixtures checkout deba8926fab78f67b8c362c010397a38967a2820
-V8_TEST_FIXTURES=/tmp/v8unpack-fixtures/tests uv run --no-project python -m unittest discover -s tests -p test_v8_archive.py -v
+V8_TEST_FIXTURES=/tmp/v8unpack-fixtures/tests uv run --no-project --with 'pydantic>=2.10,<3' python -m unittest discover -s tests -p test_v8_archive.py -v
 ```
 
 Без `V8_TEST_FIXTURES` запускаються негативні CLI-тести, а реальні контейнери пропускаються. У Windows задай змінну через `$env:V8_TEST_FIXTURES = 'C:\path\v8unpack-fixtures\tests'`.
