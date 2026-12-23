@@ -11,6 +11,7 @@
 | [check_bsl.py](scripts/check_bsl.py) | Діагностика та форматування 1С/BSL | `uv run scripts/check_bsl.py check src` |
 | [v8_archive.py](scripts/v8_archive.py) | Розпаковка та збірка контейнерів 1С | `uv run scripts/v8_archive.py extract report.epf output/report` |
 | [pdf_to_md.py](scripts/pdf_to_md.py) | Перетворення PDF на Markdown | `uv run scripts/pdf_to_md.py report.pdf` |
+| [update_bsl_indexer.py](scripts/update_bsl_indexer.py) | Оновлення Code Index MCP та переіндексація (Windows) | `uv run scripts/update_bsl_indexer.py --help` |
 
 **Вимоги:** [uv](https://docs.astral.sh/uv/getting-started/installation/), Python 3.11–3.14 для PDF (BSL: 3.11+), сумісна Java для BSL Language Server (перевірено на Java 21). `uv` підбирає Python і встановлює Python-залежності під час першого запуску. Для отримання залежностей та нового JAR потрібен інтернет.
 
@@ -20,6 +21,8 @@ cd agent-toolbox
 uv run scripts/check_bsl.py --help
 uv run scripts/pdf_to_md.py --help
 uv run scripts/v8_archive.py --help
+# Лише Windows: оновлення Code Index MCP
+uv run scripts/update_bsl_indexer.py --help
 ```
 
 ## Toolbox: інструкція для AI-агента
@@ -27,7 +30,7 @@ uv run scripts/v8_archive.py --help
 Скопіюй цей блок у завдання для агента або в `AGENTS.md` свого проєкту.
 
 ```text
-Використовуй Agent Toolbox для перевірки BSL, читання PDF та роботи з контейнерами 1С.
+Використовуй Agent Toolbox для перевірки BSL, читання PDF, роботи з контейнерами 1С та обслуговування локального Code Index MCP у Windows.
 
 1. Перевір наявність git та uv (git --version, uv --version).
    Якщо uv відсутній, скористайся офіційною інструкцією:
@@ -55,6 +58,13 @@ uv run scripts/v8_archive.py --help
    Розпаковка та збірка контейнерів 1С (нові шляхи):
    uv run .tools/agent-toolbox/scripts/v8_archive.py extract report.epf source
    uv run .tools/agent-toolbox/scripts/v8_archive.py build source rebuilt.epf
+
+   Перевірка оновлення Code Index MCP (лише Windows, без зупинки демона):
+   uv run .tools/agent-toolbox/scripts/update_bsl_indexer.py --exe "C:\tools\bsl-indexer.exe" --home "C:\tools\code-index" --check-only
+
+   Заміни --exe та --home на фактичні шляхи. Для встановлення нової
+   версії прибери --check-only лише після погодження вікна обслуговування.
+   Скрипт бере шляхи з daemon.toml; окремо index --force запускати не потрібно.
 
 4. Аналізуй стислий результат і код виходу:
    0 — операція успішна;
@@ -178,7 +188,7 @@ uv run scripts/v8_archive.py extract app.cf app-source --timeout 600 --processes
 - Не видаляй маніфест із пакета: при збірці перевіряється точна версія рушія та тип контейнера. Для звичайного дерева v8unpack без маніфесту джерело має бути самодостатнім.
 - Працюй тільки з довіреними файлами в ізольованому робочому середовищі. Рушій може обробляти відносні include, тимчасові каталоги не є захисною пісочницею. Багатопродуктові індекси не підтримуються. Не додавай робочі контейнерні файли або розпаковані дані до публічного Git.
 
-## 04 — Оновлення Code Index MCP у Windows
+## 04 · Оновлення Code Index MCP у Windows
 
 Автономний updater [Code Index MCP](https://github.com/Regsorm/code-index-mcp) перевіряє стабільний реліз GitHub. Якщо версія не змінилась, він не зупиняє демон і не перебудовує індекси. Перед новою версією перевіряє SHA-256, зберігає попередній виконуваний файл і SQLite-індекси, зупиняє тільки локальні процеси цього indexer, виконує `index <шлях> --force` послідовно для всіх `[[paths]]` у `daemon.toml`, перевіряє статистику й запускає демон.
 
@@ -192,7 +202,7 @@ uv run scripts/update_bsl_indexer.py --exe "C:\tools\bsl-indexer.exe" --home "C:
 
 - Вбудована довідка: `uv run scripts/update_bsl_indexer.py --help`. Параметр `--timeout` задає ліміт секунд для одного індексу.
 - Результат — компактний JSON; код 0 означає, що оновлення виконано, доступне або не потрібне (`status` уточнює стан), 2 — помилка.
-- Для щоденного запуску створіть завдання Windows Task Scheduler від імені поточного користувача: програма — повний шлях до `uv.exe`, аргументи — `run` та повний шлях до скрипту з параметрами, тригер — щодня, виконувати пропущений запуск і не запускати паралельні екземпляри. Перший запуск потребує інтернету.
+- Для щоденного запуску створіть завдання Windows Task Scheduler від імені поточного користувача: програма — повний шлях до `uv.exe`, аргументи — `run` та повний шлях до скрипту з параметрами, тригер — щодня поза робочим часом (наприклад, 03:00), пропускати запуск, якщо комп'ютер вимкнений або користувач не ввійшов у систему, та не запускати паралельні екземпляри. Перший запуск потребує інтернету.
 - Під час оновлення локальні MCP-з'єднання тимчасово розриваються. Якщо клієнт не під'єднався повторно, відкрийте нову сесію. Віддалені MCP-сервери та вихідний код не змінюються.
 - Зберігається остання успішна резервна копія в `CODE_INDEX_HOME/toolbox-updates`; результати невдалих спроб лишаються для перевірки. При помилці скрипт намагається відновити попередні індекси та версію. Якщо процес перервано або відкат не завершено, `pending.json` блокує наступне оновлення; перевірте резервну копію і стан демона, перш ніж прибирати маркер.
 - Перевірено на Windows: реальна перевірка актуальної версії й шість синтетичних тестів, зокрема відкат. Наступний реальний реліз перевірить повний цикл автоматичного оновлення.
@@ -245,4 +255,4 @@ V8_TEST_FIXTURES=/tmp/v8unpack-fixtures/tests uv run --no-project --with 'pydant
 4. Додай тест успішного результату й тест відмови. Для операцій, які змінюють дані, перевір повторний запуск і межі змін.
 5. Додай рядок до каталогу README.
 
-Інструменти призначені для Windows, macOS і Linux. Нативні інтеграційні тести початкової версії виконано на Linux; сумісність з іншими ОС потребує окремої перевірки.
+Інструменти призначені для Windows, macOS і Linux; `update_bsl_indexer.py` працює лише у Windows. Нативні інтеграційні тести початкової версії виконано на Linux; updater перевірено у Windows.
